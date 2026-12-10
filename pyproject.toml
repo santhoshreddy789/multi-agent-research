@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multi-agent-research"
+version = "0.1.0"
+description = "Learn multi-agent research step by step: a researcher searches local text files and hands evidence to a writer, who returns a short cited brief or abstains."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "santhoshreddy789" }]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff", "numpy"]
+embeddings = ["numpy", "sentence-transformers>=3.0"]
+
+[project.scripts]
+research-team = "research_team.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["research_team*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

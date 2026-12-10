@@ -1,0 +1,16 @@
+Getting started with a small Python project
+
+Start in an empty folder and open a terminal there. Create a
+virtual environment with python -m venv .venv, then activate it.
+On macOS and Linux you run source .venv/bin/activate. On Windows
+PowerShell you run .venv\Scripts\Activate.ps1. While the
+environment is active, your prompt usually shows its name, and
+python and pip point at the project copy instead of a system-wide
+install.
+
+Next, install the project itself with pip install -e . so the
+package can be imported from anywhere. Then run the tests before
+you change any code. If a test fails, read the error slowly: it
+usually names the file and the line that caused the problem. Fix
+one small thing at a time and run the tests again. Small steps
+keep a beginner project easy to understand, and easy to undo.

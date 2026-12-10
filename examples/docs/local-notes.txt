@@ -1,0 +1,12 @@
+Keeping local notes you can search later
+
+Plain text files are easy to keep and easy to search. Save each
+note as a .txt file with a short name that says what it is about,
+and keep related files in one folder. A year later, a simple
+search across that folder can find a half-remembered fact faster
+than opening file after file by hand.
+
+Short notes work best when each one covers a single topic. Put
+the main point in the first lines, add the date, and say where
+the information came from. If a note gets long, split it into
+two files so each piece stays easy to find and easy to read.
