@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "multi-agent-research"
-version = "0.1.0"
-description = "Learn multi-agent research step by step: a researcher searches local text files and hands evidence to a writer, who returns a short cited brief or abstains."
+version = "0.2.0"
+description = "Learn multi-agent research step by step: a researcher searches local text files and hands evidence to a writer, who returns a short cited brief or abstains; a reviewer then checks the draft and allows at most one rewrite."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
