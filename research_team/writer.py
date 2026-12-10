@@ -18,6 +18,12 @@ error, never a presented brief. Citation checking proves a brief
 points at real retrieved chunks; it does not prove the chunks truly
 support every claim, so always read the cited text.
 
+The same validation covers the reviewer's one requested rewrite
+(see :class:`BriefWriter.rewrite` and
+``research_team.reviewer``): a revision is generated from the
+same evidence plus the draft and feedback, then checked here
+exactly like a first draft.
+
 The Ollama generator below is adapted from rag-bot's ``generator.py``
 at revision ``606107af686e5e2dd3289dae51aecae7a9f4c376``; the upstream
 MIT notice in ``LICENSE`` covers it.
@@ -84,13 +90,21 @@ class BriefGenerator(Protocol):
     """Brief-generation interface used by :class:`BriefWriter`.
 
     ``generate`` receives the question and the handed-off evidence
-    (best first) and returns a :class:`GeneratedBrief`.
-    Implementations raise :class:`WritingError` when the backend
-    cannot produce a brief; the CLI prints no partial brief then.
+    (best first) and returns a :class:`GeneratedBrief`. For a
+    revision, :class:`BriefWriter` also passes the reviewer's
+    ``feedback`` and the ``draft`` brief it applies to; a first
+    draft passes neither (both are ``None``). Implementations raise
+    :class:`WritingError` when the backend cannot produce a brief;
+    the CLI prints no partial brief then.
     """
 
     def generate(
-        self, question: str, evidence: Sequence[SearchResult]
+        self,
+        question: str,
+        evidence: Sequence[SearchResult],
+        *,
+        feedback: str | None = None,
+        draft: str | None = None,
     ) -> GeneratedBrief: ...
 
 
@@ -307,6 +321,47 @@ class BriefWriter:
             unsupported=validated.unsupported,
         )
 
+    def rewrite(
+        self, package: ResearchPackage, draft: BriefResult, feedback: str
+    ) -> BriefResult:
+        """Rewrite ``draft`` once, using the same evidence and feedback.
+
+        The revised brief goes through exactly the same local
+        validation as a first draft, so a revision that cites a
+        source that was not handed off fails the same way. A
+        revision may also abstain: if the evidence still cannot
+        support an answer, the writer says so instead of inventing
+        one. Raises :class:`WritingError` and returns nothing when
+        the feedback is blank, the generator fails, or its output
+        does not pass validation.
+        """
+        if not isinstance(feedback, str) or not feedback.strip():
+            raise WritingError(
+                "reviewer feedback must not be blank to rewrite a brief."
+            )
+        question = package.question
+        evidence = package.evidence
+        checked_ids = tuple(item.id for item in evidence)
+        generated = self.generator.generate(
+            question,
+            evidence,
+            feedback=feedback.strip(),
+            draft=draft.brief,
+        )
+        if not isinstance(generated, GeneratedBrief):
+            raise WritingError(
+                "brief model returned a malformed response: expected "
+                "a brief, cited_ids, and an unsupported flag."
+            )
+        validated = validate_generated_brief(generated, evidence)
+        return BriefResult(
+            question=question,
+            brief=validated.brief,
+            cited_ids=validated.cited_ids,
+            checked_ids=checked_ids,
+            unsupported=validated.unsupported,
+        )
+
 
 def format_result(result: BriefResult) -> str:
     """Render a validated result as plain text for the terminal.
@@ -335,7 +390,11 @@ def format_result(result: BriefResult) -> str:
 
 
 def _build_messages(
-    question: str, evidence: Sequence[SearchResult]
+    question: str,
+    evidence: Sequence[SearchResult],
+    *,
+    feedback: str | None = None,
+    draft: str | None = None,
 ) -> list[dict[str, str]]:
     """Build chat messages holding only the question and handed-off text.
 
@@ -344,13 +403,33 @@ def _build_messages(
     string value whatever characters it contains. JSON serialization
     keeps the structure separate; it does not make the model immune
     to instructions hidden in the evidence text.
+
+    For a revision (``feedback`` given), the JSON also carries the
+    ``draft_brief`` being replaced and the ``reviewer_feedback``
+    saying what to fix, and the system message asks for a rewrite
+    from the same evidence. The evidence records do not change.
     """
-    records = {
+    records: dict[str, Any] = {
         "question": question,
         "evidence": [
             {"source_id": item.id, "text": item.chunk.text} for item in evidence
         ],
     }
+    revision_instruction = ""
+    if feedback is not None:
+        records["draft_brief"] = draft or ""
+        records["reviewer_feedback"] = feedback
+        revision_instruction = (
+            "You are rewriting a draft brief (the draft_brief "
+            "record) that a reviewer rejected. Also supplied is "
+            "reviewer_feedback saying what was wrong with the "
+            "draft. Write a new brief from the same evidence "
+            "records that fixes those problems: do not repeat a "
+            "claim the evidence does not support, and cite the "
+            "records that actually support each claim. If the "
+            "evidence still cannot support an answer, abstain as "
+            "described below instead of keeping the draft."
+        )
     return [
         {
             "role": "system",
@@ -372,7 +451,8 @@ def _build_messages(
                 "headings such as Citations or Sources in the brief "
                 "text, and list in cited_ids the source IDs of the "
                 "records that support the brief. Always include at "
-                "least one cited ID when unsupported is false."
+                "least one cited ID when unsupported is false. "
+                + revision_instruction
             ),
         },
         {
@@ -380,6 +460,136 @@ def _build_messages(
             "content": json.dumps(records, ensure_ascii=False, indent=2),
         },
     ]
+
+
+def _validate_ollama_settings(
+    model: str, base_url: str, timeout: float
+) -> tuple[str, str, float]:
+    """Check Ollama settings shared by the writer and the reviewer.
+
+    Returns the cleaned ``(model, base_url, timeout)``. Only loopback
+    base URLs are accepted, so a prompt is never sent to a hosted
+    endpoint by accident; ``timeout`` must be a positive number of
+    seconds (it bounds each wait for data, not the whole request).
+    """
+    if not isinstance(model, str) or not model.strip():
+        raise WritingError("model name must not be blank.")
+    if not isinstance(base_url, str) or not base_url.strip():
+        raise WritingError("Ollama base URL must not be blank.")
+    parsed = urlparse(base_url.strip())
+    if parsed.scheme not in ("http", "https") or not _is_loopback_host(
+        parsed.hostname
+    ):
+        raise WritingError(
+            "Ollama base URL must be a loopback address such as "
+            f"{DEFAULT_OLLAMA_BASE_URL}, got {base_url.strip()!r}."
+        )
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise WritingError(
+            f"timeout must be a positive number of seconds, "
+            f"got {timeout!r}."
+        )
+    return model.strip(), base_url.strip().rstrip("/"), float(timeout)
+
+
+def _http_error_message(
+    exc: HTTPError, model: str, base_url: str
+) -> WritingError:
+    try:
+        detail = _bounded_text(exc.read(MAX_RESPONSE_BYTES + 1))
+    except Exception:
+        detail = ""
+    if exc.code == 404:
+        message = (
+            f"Ollama model {model!r} is not installed. Pull "
+            f"it first with: ollama pull {model}"
+        )
+    else:
+        suffix = f": {detail}" if detail else ""
+        message = (
+            f"Ollama at {base_url} returned an HTTP "
+            f"{exc.code} error{suffix}."
+        )
+    return WritingError(message)
+
+
+def _transport_error_message(
+    exc: BaseException, base_url: str, timeout: float
+) -> WritingError:
+    detail = _detail(exc)
+    if isinstance(exc, TimeoutError) or "timed out" in detail.lower():
+        return WritingError(
+            f"Ollama at {base_url} stopped responding for "
+            f"over {timeout:g} seconds ({detail}). This "
+            "timeout applies to each wait, so a slow model can "
+            "take longer overall; try again, or change "
+            "DEFAULT_OLLAMA_MODEL in writer.py to a smaller "
+            "locally pulled model."
+        )
+    return WritingError(
+        f"could not reach Ollama at {base_url} ({detail}). "
+        "Is Ollama installed and running? Start the Ollama app "
+        "or run `ollama serve`, then try again. See README."
+    )
+
+
+def _post_ollama_chat(
+    *,
+    model: str,
+    base_url: str,
+    timeout: float,
+    opener: Callable[..., Any],
+    messages: list[dict[str, str]],
+    schema: dict[str, Any],
+) -> str:
+    """Send one ``/api/chat`` request and return the message text.
+
+    This is the one Ollama transport both the writer and the
+    reviewer use: a direct loopback connection with no proxies, no
+    redirects, a bounded response size, and ``temperature`` 0.
+    Failures raise :class:`WritingError` with a readable message;
+    each role generator turns that into its own error type.
+    """
+    payload = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+        "format": schema,
+        "options": {"temperature": 0},
+    }
+    request = urllib.request.Request(
+        f"{base_url}/api/chat",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with opener(request, timeout=timeout) as response:
+            body = response.read(MAX_RESPONSE_BYTES + 1)
+    except HTTPError as exc:
+        raise _http_error_message(exc, model, base_url) from exc
+    except (URLError, OSError, HTTPException) as exc:
+        raise _transport_error_message(exc, base_url, timeout) from exc
+    if len(body) > MAX_RESPONSE_BYTES:
+        raise _malformed(
+            model, f"the response was larger than {MAX_RESPONSE_BYTES} bytes"
+        )
+    try:
+        decoded = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise _malformed(model, "the response was not valid JSON") from exc
+    if not isinstance(decoded, dict):
+        raise _malformed(model, "the response was not a JSON object")
+    message = decoded.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        raise _malformed(model, "the response had no message text")
+    return content
 
 
 class OllamaBriefGenerator:
@@ -401,115 +611,40 @@ class OllamaBriefGenerator:
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         opener: Callable[..., Any] | None = None,
     ) -> None:
-        if not isinstance(model, str) or not model.strip():
-            raise WritingError("model name must not be blank.")
-        if not isinstance(base_url, str) or not base_url.strip():
-            raise WritingError("Ollama base URL must not be blank.")
-        parsed = urlparse(base_url.strip())
-        if parsed.scheme not in ("http", "https") or not _is_loopback_host(
-            parsed.hostname
-        ):
-            raise WritingError(
-                "Ollama base URL must be a loopback address such as "
-                f"{DEFAULT_OLLAMA_BASE_URL}, got {base_url.strip()!r}."
-            )
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
-            raise WritingError(
-                f"timeout must be a positive number of seconds, "
-                f"got {timeout!r}."
-            )
-        self.model = model.strip()
-        self.base_url = base_url.strip().rstrip("/")
-        self.timeout = float(timeout)
+        self.model, self.base_url, self.timeout = _validate_ollama_settings(
+            model, base_url, timeout
+        )
         self._opener = opener if opener is not None else _default_opener()
 
     def generate(
-        self, question: str, evidence: Sequence[SearchResult]
+        self,
+        question: str,
+        evidence: Sequence[SearchResult],
+        *,
+        feedback: str | None = None,
+        draft: str | None = None,
     ) -> GeneratedBrief:
         if not isinstance(question, str) or not question.strip():
             raise WritingError("question must not be blank.")
         if not evidence:
             raise WritingError("no handed-off evidence to write a brief from.")
-        payload = {
-            "model": self.model,
-            "messages": _build_messages(question.strip(), evidence),
-            "stream": False,
-            "format": BRIEF_SCHEMA,
-            "options": {"temperature": 0},
-        }
-        request = urllib.request.Request(
-            f"{self.base_url}/api/chat",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
+        if feedback is not None and (
+            not isinstance(feedback, str) or not feedback.strip()
+        ):
+            raise WritingError("reviewer feedback must not be blank.")
+        content = _post_ollama_chat(
+            model=self.model,
+            base_url=self.base_url,
+            timeout=self.timeout,
+            opener=self._opener,
+            messages=_build_messages(
+                question.strip(), evidence, feedback=feedback, draft=draft
+            ),
+            schema=BRIEF_SCHEMA,
         )
-        try:
-            with self._opener(request, timeout=self.timeout) as response:
-                body = response.read(MAX_RESPONSE_BYTES + 1)
-        except HTTPError as exc:
-            raise self._http_error(exc) from exc
-        except (URLError, OSError, HTTPException) as exc:
-            raise self._transport_error(exc) from exc
-        if len(body) > MAX_RESPONSE_BYTES:
-            raise _malformed(
-                self.model,
-                f"the response was larger than {MAX_RESPONSE_BYTES} bytes",
-            )
-        return self._parse(body)
+        return self._parse(content)
 
-    def _http_error(self, exc: HTTPError) -> WritingError:
-        try:
-            detail = _bounded_text(exc.read(MAX_RESPONSE_BYTES + 1))
-        except Exception:
-            detail = ""
-        if exc.code == 404:
-            message = (
-                f"Ollama model {self.model!r} is not installed. Pull "
-                f"it first with: ollama pull {self.model}"
-            )
-        else:
-            suffix = f": {detail}" if detail else ""
-            message = (
-                f"Ollama at {self.base_url} returned an HTTP "
-                f"{exc.code} error{suffix}."
-            )
-        return WritingError(message)
-
-    def _transport_error(self, exc: BaseException) -> WritingError:
-        detail = _detail(exc)
-        if isinstance(exc, TimeoutError) or "timed out" in detail.lower():
-            return WritingError(
-                f"Ollama at {self.base_url} stopped responding for "
-                f"over {self.timeout:g} seconds ({detail}). This "
-                "timeout applies to each wait, so a slow model can "
-                "take longer overall; try again, or change "
-                "DEFAULT_OLLAMA_MODEL in writer.py to a smaller "
-                "locally pulled model."
-            )
-        return WritingError(
-            f"could not reach Ollama at {self.base_url} ({detail}). "
-            "Is Ollama installed and running? Start the Ollama app "
-            "or run `ollama serve`, then try again. See README."
-        )
-
-    def _parse(self, body: bytes) -> GeneratedBrief:
-        try:
-            payload = json.loads(body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise _malformed(
-                self.model, "the response was not valid JSON"
-            ) from exc
-        if not isinstance(payload, dict):
-            raise _malformed(self.model, "the response was not a JSON object")
-        message = payload.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str) or not content.strip():
-            raise _malformed(self.model, "the response had no message text")
+    def _parse(self, content: str) -> GeneratedBrief:
         try:
             decoded = json.loads(content)
         except json.JSONDecodeError as exc:

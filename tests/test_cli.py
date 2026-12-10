@@ -2,6 +2,7 @@
 
 from research_team.cli import main
 from research_team.researcher import Researcher
+from research_team.reviewer import BriefReviewer, GeneratedReview
 from research_team.writer import BriefWriter, GeneratedBrief
 
 
@@ -9,13 +10,27 @@ class FakeGenerator:
     def __init__(self, result):
         self.result = result
 
-    def generate(self, question, evidence):
+    def generate(self, question, evidence, *, feedback=None, draft=None):
         return self.result
 
 
-def run_brief(tmp_path, embedder, generated, question="tell me about cats", top_k=2):
+class AcceptingReviewGenerator:
+    def review(self, question, evidence, brief, cited_ids):
+        return GeneratedReview(True, "")
+
+
+def run_brief(
+    tmp_path,
+    embedder,
+    generated,
+    question="tell me about cats",
+    top_k=2,
+    reviewer=None,
+):
     researcher = Researcher(embedder)
     writer = BriefWriter(FakeGenerator(generated))
+    if reviewer is None:
+        reviewer = BriefReviewer(AcceptingReviewGenerator())
     return main(
         [
             "brief",
@@ -27,6 +42,7 @@ def run_brief(tmp_path, embedder, generated, question="tell me about cats", top_
         ],
         researcher=researcher,
         writer=writer,
+        reviewer=reviewer,
     )
 
 

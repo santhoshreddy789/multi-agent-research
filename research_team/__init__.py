@@ -1,4 +1,4 @@
-"""Research team: a researcher and a writer make a cited brief."""
+"""Research team: a researcher, a writer, and a reviewer make a cited brief."""
 
 from research_team.researcher import Researcher, ResearchPackage
 from research_team.retrieval import (
@@ -14,6 +14,16 @@ from research_team.retrieval import (
     load_documents,
     retrieve,
 )
+from research_team.reviewer import (
+    BriefReviewer,
+    GeneratedReview,
+    OllamaReviewGenerator,
+    ReviewedBriefWriter,
+    ReviewError,
+    ReviewGenerator,
+    ReviewVerdict,
+    validate_generated_review,
+)
 from research_team.writer import (
     BriefGenerator,
     BriefResult,
@@ -24,21 +34,28 @@ from research_team.writer import (
     validate_generated_brief,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "BriefGenerator",
     "BriefResult",
+    "BriefReviewer",
     "BriefWriter",
     "Chunk",
     "Document",
     "EmbeddingError",
     "GeneratedBrief",
+    "GeneratedReview",
     "LoadError",
     "OllamaBriefGenerator",
+    "OllamaReviewGenerator",
     "ResearchPackage",
     "Researcher",
     "RetrievalError",
+    "ReviewError",
+    "ReviewGenerator",
+    "ReviewVerdict",
+    "ReviewedBriefWriter",
     "SearchResult",
     "SentenceTransformerEmbedder",
     "TextEmbedder",
@@ -48,4 +65,5 @@ __all__ = [
     "load_documents",
     "retrieve",
     "validate_generated_brief",
+    "validate_generated_review",
 ]
